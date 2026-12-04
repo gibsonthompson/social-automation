@@ -25,8 +25,9 @@ import { NextResponse } from 'next/server';
 import { SESSION_COOKIE, verifySessionValue, bearerMatches } from '@/lib/auth';
 
 export const config = {
-  // Everything except Next's own static files and the favicon.
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  // Everything except Next's own static files and the site icons, so the
+  // browser tab icon also shows on the login page.
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png).*)'],
 };
 
 function deny(request, status, message) {
