@@ -6,13 +6,17 @@
  * GET  /api/uploads?batch_id=xxx  List uploads in a batch
  * GET  /api/uploads?business_id=xxx&status=scheduled  List by status
  * GET  /api/uploads?business_id=xxx&statuses=scheduled,approved  Several
+ * GET  /api/uploads?business_id=xxx&from=ISO&to=ISO  Calendar range: posted
+ *      rows by posted_at, everything else by scheduled_for
  *
  * The old GET sorted by day_number and cut off at 200 rows, so a business
  * with a long history (Reliable Solutions has 200+) never showed its newest
  * posts. It now sorts by schedule time and takes a real limit (max 2000).
  *
  * POST actions: process, schedule, approve, delete, update_caption,
- *               retry (failed post back into the queue), reschedule
+ *               retry (failed post back into the queue), reschedule,
+ *               pin (exact date and time), queue (back on the regular
+ *               schedule, next or last), finalize (hand-written caption)
  * 
  * Path: src/app/api/uploads/route.js
  */
@@ -39,6 +43,8 @@ export async function GET(request) {
   const status = searchParams.get('status');
   const statuses = (searchParams.get('statuses') || '').split(',').map(s => s.trim()).filter(Boolean);
   const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '1000', 10) || 1000, 1), 2000);
+  const from = searchParams.get('from');
+  const to = searchParams.get('to');
 
   let query = supabase
     .from('cf_content_uploads')
@@ -50,6 +56,11 @@ export async function GET(request) {
   if (businessId) query = query.eq('business_id', businessId);
   if (status) query = query.eq('status', status);
   else if (statuses.length) query = query.in('status', statuses);
+  if (from && to && !Number.isNaN(Date.parse(from)) && !Number.isNaN(Date.parse(to))) {
+    const f = new Date(from).toISOString();
+    const t = new Date(to).toISOString();
+    query = query.or(`and(status.eq.posted,posted_at.gte.${f},posted_at.lt.${t}),and(status.neq.posted,scheduled_for.gte.${f},scheduled_for.lt.${t})`);
+  }
 
   const { data, error } = await query.limit(limit);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -96,6 +107,21 @@ export async function POST(request) {
     if (!body.business_id) return NextResponse.json({ error: 'business_id required' }, { status: 400 });
     const { rescheduleQueue } = await import('@/lib/content-farm/scheduler');
     return NextResponse.json(await rescheduleQueue(body.business_id));
+  }
+
+  // Route: pin to an exact date and time
+  if (body.action === 'pin') {
+    return handlePin(body);
+  }
+
+  // Route: put back on the regular schedule
+  if (body.action === 'queue') {
+    return handleQueue(body);
+  }
+
+  // Route: hand-written caption for a fresh upload (Quick Post)
+  if (body.action === 'finalize') {
+    return handleFinalize(body);
   }
 
   // Default: create upload records
@@ -319,6 +345,7 @@ async function handleRetry(body) {
   const { error } = await supabase.from('cf_content_uploads').update({
     status: 'approved',
     scheduled_for: '2999-01-01T00:00:00Z',
+    schedule_locked: false,
     error_log: null,
     publish_state: null,
     updated_at: new Date().toISOString(),
@@ -328,4 +355,112 @@ async function handleRetry(body) {
   const { rescheduleQueue } = await import('@/lib/content-farm/scheduler');
   const flow = await rescheduleQueue(row.business_id);
   return NextResponse.json({ retried: true, reschedule: flow });
+}
+
+// ── Pin to an exact date and time ───────────────────────────────
+
+const PINNABLE = ['captioned', 'scheduled', 'approved', 'failed'];
+
+async function loadForScheduling(upload_id) {
+  const { data: row } = await supabase
+    .from('cf_content_uploads')
+    .select('id, business_id, status, instagram_caption, schedule_locked, scheduled_for')
+    .eq('id', upload_id)
+    .maybeSingle();
+  if (!row) return { error: NextResponse.json({ error: 'Post not found' }, { status: 404 }) };
+  if (!PINNABLE.includes(row.status)) {
+    return { error: NextResponse.json({ error: row.status === 'posted' ? 'This post already went out.' : `This post is ${row.status} right now and cannot be moved.` }, { status: 400 }) };
+  }
+  if (!row.instagram_caption?.trim()) return { error: NextResponse.json({ error: 'Add a caption first.' }, { status: 400 }) };
+  return { row };
+}
+
+async function handlePin(body) {
+  const { upload_id, at } = body;
+  if (!upload_id || !at) return NextResponse.json({ error: 'upload_id and at required' }, { status: 400 });
+  const when = Date.parse(at);
+  if (Number.isNaN(when)) return NextResponse.json({ error: 'Invalid date' }, { status: 400 });
+  if (when < Date.now() + 60 * 1000) return NextResponse.json({ error: 'Pick a time at least a minute from now, or use Post Now.' }, { status: 400 });
+
+  const { row, error: loadErr } = await loadForScheduling(upload_id);
+  if (loadErr) return loadErr;
+
+  const scheduledFor = new Date(when).toISOString();
+  const hour = Number(new Date(when).toISOString().slice(11, 13));
+  const { error } = await supabase.from('cf_content_uploads').update({
+    status: 'approved',
+    schedule_locked: true,
+    scheduled_for: scheduledFor,
+    time_slot: hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening',
+    error_log: null,
+    publish_state: null,
+    updated_at: new Date().toISOString(),
+  }).eq('id', row.id);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ pinned: true, scheduled_for: scheduledFor });
+}
+
+// ── Back on the regular schedule (next in line or last) ─────────
+
+async function handleQueue(body) {
+  const { upload_id, position = 'end' } = body;
+  if (!upload_id) return NextResponse.json({ error: 'upload_id required' }, { status: 400 });
+
+  const { row, error: loadErr } = await loadForScheduling(upload_id);
+  if (loadErr) return loadErr;
+
+  // The re-flow orders by scheduled_for, so a placeholder time decides the
+  // position: the epoch sorts first (next in line), 2999 sorts last.
+  const { error } = await supabase.from('cf_content_uploads').update({
+    status: 'approved',
+    schedule_locked: false,
+    scheduled_for: position === 'next' ? '1970-01-01T00:00:00Z' : '2999-01-01T00:00:00Z',
+    error_log: null,
+    publish_state: null,
+    updated_at: new Date().toISOString(),
+  }).eq('id', row.id);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  const { rescheduleQueue } = await import('@/lib/content-farm/scheduler');
+  const flow = await rescheduleQueue(row.business_id);
+
+  const { data: after } = await supabase.from('cf_content_uploads').select('scheduled_for').eq('id', row.id).maybeSingle();
+  return NextResponse.json({ queued: true, scheduled_for: after?.scheduled_for || null, reschedule: flow });
+}
+
+// ── Hand-written caption for a fresh upload ─────────────────────
+
+async function handleFinalize(body) {
+  const { upload_id, instagram_caption, facebook_caption, hashtags } = body;
+  if (!upload_id) return NextResponse.json({ error: 'upload_id required' }, { status: 400 });
+  if (!instagram_caption?.trim()) return NextResponse.json({ error: 'Write a caption first.' }, { status: 400 });
+
+  const { data: row } = await supabase.from('cf_content_uploads').select('*').eq('id', upload_id).maybeSingle();
+  if (!row) return NextResponse.json({ error: 'Post not found' }, { status: 404 });
+  if (['posted', 'posting', 'publishing_video'].includes(row.status)) {
+    return NextResponse.json({ error: `This post is ${row.status}.` }, { status: 400 });
+  }
+
+  let thumbnailUrl = row.thumbnail_url || null;
+  if (!thumbnailUrl && row.media_type?.includes('video')) {
+    const { createVideoThumbnail } = await import('@/lib/content-farm/intake');
+    thumbnailUrl = await createVideoThumbnail(row);
+  }
+
+  const tags = (Array.isArray(hashtags) ? hashtags : String(hashtags || '').split(/[\s,]+/))
+    .map(t => String(t).trim()).filter(Boolean)
+    .map(t => (t.startsWith('#') ? t : `#${t}`));
+
+  const { error } = await supabase.from('cf_content_uploads').update({
+    status: ['captioned', 'scheduled', 'approved'].includes(row.status) ? row.status : 'captioned',
+    instagram_caption: instagram_caption.trim(),
+    facebook_caption: facebook_caption?.trim() || null,
+    hashtags: tags,
+    caption_edited: true,
+    thumbnail_url: thumbnailUrl,
+    error_log: null,
+    updated_at: new Date().toISOString(),
+  }).eq('id', upload_id);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ finalized: true, thumbnail_url: thumbnailUrl });
 }

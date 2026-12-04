@@ -14,6 +14,11 @@
  *                               if it ever finds a post sitting on a slot the
  *                               cadence no longer allows.
  *
+ * Pinned posts (schedule_locked = true) are set to an exact time by hand.
+ * The re-flow never moves them and they do not use up regular slots. Posts
+ * that went out by hand (post_source pinned or post_now) do not count toward
+ * the daily limit either.
+ *
  * All date math lives in cadence.js and is timezone safe.
  *
  * Path: src/lib/content-farm/scheduler.js
@@ -40,15 +45,17 @@ async function usageForBusiness(business) {
   const today = todayLocal(cad.timezone);
   const startOfToday = localToUTC(today, '00:00', cad.timezone).toISOString();
 
-  // Posts that went out today, plus posts mid-publish right now.
+  // Scheduled posts that went out today, plus scheduled posts mid-publish.
+  // Hand-made posts (Post Now, pinned) never use up the regular slot.
   const { data: spent } = await supabase
     .from('cf_content_uploads')
-    .select('id, status, posted_at, scheduled_for')
+    .select('id, status, post_source')
     .eq('business_id', business.id)
     .or(`and(status.eq.posted,posted_at.gte.${startOfToday}),status.in.(${IN_FLIGHT_STATUSES.join(',')})`);
 
   const usedPerDay = {};
   for (const row of spent || []) {
+    if (row.post_source && row.post_source !== 'schedule') continue;
     usedPerDay[today] = (usedPerDay[today] || 0) + 1;
   }
   return { cad, today, usedPerDay, spentToday: usedPerDay[today] || 0 };
@@ -96,6 +103,7 @@ export async function rescheduleQueue(businessId) {
     .select('id, status, scheduled_for, created_at')
     .eq('business_id', businessId)
     .in('status', QUEUED_STATUSES)
+    .eq('schedule_locked', false)
     .order('scheduled_for', { ascending: true, nullsFirst: false })
     .order('created_at', { ascending: true })
     .limit(2000);
@@ -144,6 +152,7 @@ export async function scheduleUploads(batchId, startDate = null) {
     .select('scheduled_for')
     .eq('business_id', business.id)
     .in('status', QUEUED_STATUSES)
+    .eq('schedule_locked', false)
     .not('scheduled_for', 'is', null);
 
   const { today, usedPerDay } = await usageForBusiness(business);

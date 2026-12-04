@@ -19,6 +19,11 @@ export async function api(path, body) {
     ? { cache: 'no-store' }
     : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store' };
   const r = await fetch(path, opts);
+  // Session expired or never signed in: back to the login screen.
+  if (r.status === 401 && typeof window !== 'undefined') {
+    window.location.href = '/login';
+    throw new Error('Sign in required');
+  }
   let data = {};
   try { data = await r.json(); } catch { /* empty body */ }
   if (!r.ok || data.error) throw new Error(data.error || `Request failed (${r.status})`);
