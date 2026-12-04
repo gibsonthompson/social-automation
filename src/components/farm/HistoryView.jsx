@@ -64,7 +64,7 @@ function Tile({ p, biz, onOpen }) {
   );
 }
 
-export default function HistoryView({ biz, initialScope = 'all' }) {
+export default function HistoryView({ biz, initialScope = 'all', lockScope = false, openPost, version }) {
   const [scope, setScope] = useState(initialScope);
   const [status, setStatus] = useState('posted');
   const [type, setType] = useState('all');
@@ -98,7 +98,7 @@ export default function HistoryView({ biz, initialScope = 'all' }) {
     }
   };
 
-  useEffect(() => { setPosts(null); fetchPage(1, false); }, [scope, status, type, sort, debounced]);
+  useEffect(() => { setPosts(null); fetchPage(1, false); }, [scope, status, type, sort, debounced, version]);
 
   const more = async () => { setLoadingMore(true); await fetchPage(page + 1, true); setLoadingMore(false); };
 
@@ -107,7 +107,7 @@ export default function HistoryView({ biz, initialScope = 'all' }) {
   return (
     <>
       <div className="cf-toolbar">
-        <Select value={scope} onChange={setScope} options={scopeOptions} width={210} />
+        {!lockScope && <Select value={scope} onChange={setScope} options={scopeOptions} width={210} />}
         <Segmented value={status} onChange={setStatus} options={[{ value: 'posted', label: 'Posted' }, { value: 'failed', label: 'Failed' }, { value: 'all', label: 'Both' }]} />
         <Segmented value={type} onChange={setType} options={[{ value: 'all', label: 'All Media' }, { value: 'video', label: 'Reels' }, { value: 'image', label: 'Images' }]} />
         <Select value={sort} onChange={setSort} width={170} options={[{ value: 'newest', label: 'Newest First' }, { value: 'oldest', label: 'Oldest First' }, { value: 'top', label: 'Best Performing' }]} />
@@ -129,7 +129,7 @@ export default function HistoryView({ biz, initialScope = 'all' }) {
         <div className="cf-empty"><div className="cf-empty-title">No Posts Match</div>Try a different brand, filter or search.</div>
       ) : layout === 'grid' ? (
         <div className="cf-tiles">
-          {posts.map(p => <Tile key={p.id} p={p} biz={bizById[p.business_id]} onOpen={() => setView(p)} />)}
+          {posts.map(p => <Tile key={p.id} p={p} biz={bizById[p.business_id]} onOpen={() => (openPost ? openPost(p) : setView(p))} />)}
         </div>
       ) : (
         <div>
@@ -138,7 +138,7 @@ export default function HistoryView({ biz, initialScope = 'all' }) {
             const tz = tzOf(b);
             const when = p.posted_at || p.updated_at;
             return (
-              <div key={p.id} className="cf-row" style={{ cursor: 'pointer' }} onClick={() => setView(p)}>
+              <div key={p.id} className="cf-row" style={{ cursor: 'pointer' }} onClick={() => (openPost ? openPost(p) : setView(p))}>
                 <PostThumb post={p} width={52} />
                 <div style={{ width: 120, flexShrink: 0 }}>
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{fmtDate(when, tz, { month: 'short', day: 'numeric', year: 'numeric' })}</div>

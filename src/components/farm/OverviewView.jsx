@@ -68,7 +68,7 @@ export default function OverviewView({ biz, onOpenBiz }) {
             <div key={b.id} className="cf-card cf-card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span className="cf-biz-dot" style={{ background: b.primary_color || 'var(--cyan)', width: 11, height: 11 }} />
-                <div style={{ fontWeight: 650, fontSize: 15, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.name}</div>
+                <button onClick={() => onOpenBiz(b.id, 'dashboard')} style={{ all: 'unset', cursor: 'pointer', fontWeight: 650, fontSize: 15, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.name}</button>
                 <LivePill business={b} />
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--tx-muted)' }}>{cad.text}<span style={{ color: 'var(--tx-dim)' }}> · {cad.perWeek} a week</span></div>
@@ -95,9 +95,9 @@ export default function OverviewView({ biz, onOpenBiz }) {
               {s.failed > 0 && <div style={{ fontSize: 12.5, color: 'var(--red)', display: 'flex', gap: 6, alignItems: 'center' }}><Icon name="alert" size={14} />{s.failed} failed {s.failed === 1 ? 'post' : 'posts'} in the queue</div>}
 
               <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
-                <Btn size="sm" onClick={() => onOpenBiz(b.id, 'queue')}><Icon name="calendar" size={14} />Queue</Btn>
-                <Btn size="sm" onClick={() => onOpenBiz(b.id, 'history')}><Icon name="history" size={14} />History</Btn>
-                <Btn size="sm" variant="ghost" onClick={() => onOpenBiz(b.id, 'settings')}><Icon name="settings" size={14} />Settings</Btn>
+                <Btn size="sm" variant="primary" onClick={() => onOpenBiz(b.id, 'dashboard')}><Icon name="home" size={14} />Open Brand</Btn>
+                <Btn size="sm" onClick={() => onOpenBiz(b.id, 'calendar')}><Icon name="calendar" size={14} />Calendar</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => onOpenBiz(b.id, 'settings')}><Icon name="clock" size={14} />Schedule</Btn>
               </div>
             </div>
           );
