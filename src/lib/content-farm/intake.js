@@ -462,6 +462,35 @@ Return ONLY valid JSON (no markdown, no backticks):
 
 
 // ═══════════════════════════════════════════════════════════════════
+// VIDEO THUMBNAIL (shared by AI intake and hand-written Quick Posts)
+// ═══════════════════════════════════════════════════════════════════
+
+export async function createVideoThumbnail(upload) {
+  if (!upload?.media_type?.includes('video') || !upload.storage_path) return null;
+  try {
+    const doUrl = (process.env.RENDER_SERVICE_URL || 'https://urchin-app-bqb4i.ondigitalocean.app').replace('/api/content-render', '');
+    const thumbResp = await fetch(`${doUrl}/api/media/thumbnail`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_path: upload.storage_path, timestamp: '3' }),
+    });
+    const thumbData = await thumbResp.json();
+    if (!thumbData.base64) return null;
+    const thumbPath = `thumbnails/${upload.storage_path.replace(/\.[^.]+$/, '.jpg')}`;
+    const thumbBuffer = Buffer.from(thumbData.base64.replace(/^data:image\/\w+;base64,/, ''), 'base64');
+    const { error: thumbUpErr } = await supabase.storage
+      .from('content-media')
+      .upload(thumbPath, thumbBuffer, { contentType: 'image/jpeg', upsert: true });
+    if (thumbUpErr) return null;
+    const { data: urlData } = supabase.storage.from('content-media').getPublicUrl(thumbPath);
+    return urlData?.publicUrl || null;
+  } catch (e) {
+    console.log('[INTAKE] Thumbnail for preview failed (non-fatal):', e.message);
+    return null;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
 // PROCESS SINGLE UPLOAD
 // ═══════════════════════════════════════════════════════════════════
 
@@ -482,31 +511,8 @@ export async function processUpload(uploadId) {
   try {
     const analysis = await analyzeContent(upload, business);
 
-    // For videos, get a thumbnail URL for calendar preview — save to Supabase Storage for persistence
-    let thumbnailUrl = null;
-    if (upload.media_type?.includes('video')) {
-      try {
-        const doUrl = (process.env.RENDER_SERVICE_URL || 'https://urchin-app-bqb4i.ondigitalocean.app').replace('/api/content-render', '');
-        const thumbResp = await fetch(`${doUrl}/api/media/thumbnail`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ video_path: upload.storage_path, timestamp: '3' }),
-        });
-        const thumbData = await thumbResp.json();
-        if (thumbData.base64) {
-          // Upload thumbnail to Supabase Storage (persistent)
-          const thumbPath = `thumbnails/${upload.storage_path.replace(/\.[^.]+$/, '.jpg')}`;
-          const thumbBuffer = Buffer.from(thumbData.base64.replace(/^data:image\/\w+;base64,/, ''), 'base64');
-          const { error: thumbUpErr } = await supabase.storage
-            .from('content-media')
-            .upload(thumbPath, thumbBuffer, { contentType: 'image/jpeg', upsert: true });
-          if (!thumbUpErr) {
-            const { data: urlData } = supabase.storage.from('content-media').getPublicUrl(thumbPath);
-            thumbnailUrl = urlData?.publicUrl || null;
-          }
-        }
-      } catch (e) { console.log('[INTAKE] Thumbnail for preview failed (non-fatal):', e.message); }
-    }
+    // For videos, a still frame for previews, saved to Supabase Storage
+    const thumbnailUrl = await createVideoThumbnail(upload);
 
     const { data: latestAnalysis } = await supabase
       .from('cf_content_analysis')

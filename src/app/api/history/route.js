@@ -7,6 +7,7 @@
  *   &q=<text>                    searches caption, filename, description
  *   &type=video|image|all
  *   &sort=newest|oldest|top      top = best composite score
+ *   &since=<ISO>                 only posts after this time
  *   &page=1&limit=36             limit max 100
  *
  * Every past post with its thumbnail, captions, hashtags, where it went
@@ -41,6 +42,7 @@ const COLUMNS = [
   'mood', 'hook_strength', 'instagram_caption', 'facebook_caption', 'hashtags',
   'caption_edited', 'scheduled_for', 'status', 'error_log', 'platform_post_id',
   'ig_permalink', 'fb_post_id', 'fb_error', 'posted_at', 'created_at', 'updated_at',
+  'post_source', 'schedule_locked',
 ].join(', ');
 
 function cleanSearch(q) {
@@ -55,6 +57,8 @@ export async function GET(request) {
   const type = searchParams.get('type') || 'all';
   const sort = searchParams.get('sort') || 'newest';
   const q = cleanSearch(searchParams.get('q'));
+  const sinceRaw = searchParams.get('since');
+  const since = sinceRaw && !Number.isNaN(Date.parse(sinceRaw)) ? new Date(sinceRaw).toISOString() : null;
   const page = Math.max(parseInt(searchParams.get('page') || '1', 10) || 1, 1);
   const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '36', 10) || 36, 1), 100);
 
@@ -85,6 +89,7 @@ export async function GET(request) {
   if (status === 'posted') query = query.eq('status', 'posted');
   else if (status === 'failed') query = query.eq('status', 'failed');
   else query = query.in('status', ['posted', 'failed']);
+  if (since) query = query.gte(status === 'failed' ? 'updated_at' : 'posted_at', since);
   if (type === 'video') query = query.ilike('media_type', '%video%');
   if (type === 'image') query = query.ilike('media_type', '%image%');
   if (q) query = query.or(`instagram_caption.ilike.*${q}*,facebook_caption.ilike.*${q}*,filename.ilike.*${q}*,content_description.ilike.*${q}*`);

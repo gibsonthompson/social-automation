@@ -125,7 +125,7 @@ export default function SettingsView({ b, onSaved }) {
     <div style={{ maxWidth: 860 }}>
       <Section
         title="Publishing"
-        sub={form.auto_post ? 'On. Approved posts go out at their scheduled times.' : 'Off. Nothing publishes for this brand, even approved posts. The queue is kept.'}
+        sub={form.auto_post ? 'On. Approved posts go out at their scheduled times.' : 'Off. The regular schedule is on hold and the queue is kept. Posts you pin to a date or send with Post Now still go out.'}
         right={<div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><span className={`cf-pill ${form.auto_post ? 'is-live' : 'is-paused'}`}><span className="cf-pill-dot" />{form.auto_post ? 'Live' : 'Paused'}</span><Switch on={form.auto_post} onChange={v => set('auto_post', v)} label="Publishing" /></div>}
       />
 
@@ -179,7 +179,7 @@ export default function SettingsView({ b, onSaved }) {
           ))}
         </div>
         {b.stats?.posted_today > 0 && <div style={{ fontSize: 12, color: 'var(--tx-dim)', marginTop: 10 }}>Already posted {b.stats.posted_today} today, so today only gets what is left of the daily count.</div>}
-        {!form.auto_post && <div style={{ fontSize: 12, color: 'var(--orange)', marginTop: 10 }}>Publishing is off, so these slots are planned but nothing will post.</div>}
+        {!form.auto_post && <div style={{ fontSize: 12, color: 'var(--orange)', marginTop: 10 }}>Publishing is off, so these regular slots are planned but will not post. Pinned posts still go out.</div>}
       </Section>
 
       {result && (

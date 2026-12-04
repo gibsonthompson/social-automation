@@ -27,9 +27,17 @@ export async function api(path, body) {
 
 export const uploadsAction = (body) => api('/api/uploads', body);
 
+export const DO_URL = 'https://urchin-app-bqb4i.ondigitalocean.app';
+
+// Posts that can still be posted now, pinned or put back on the schedule.
+export const SCHEDULABLE = ['captioned', 'scheduled', 'approved', 'failed'];
+
 // ── Formatting ──────────────────────────────────────────────────
 
 export const tzOf = (b) => b?.timezone || DEFAULT_TIMEZONE;
+
+const TZ_NAMES = { 'America/New_York': 'Eastern', 'America/Chicago': 'Central', 'America/Denver': 'Mountain', 'America/Phoenix': 'Arizona', 'America/Los_Angeles': 'Pacific', 'America/Anchorage': 'Alaska', 'Pacific/Honolulu': 'Hawaii', 'Europe/London': 'UK', UTC: 'UTC' };
+export const tzLabel = (tz) => `${TZ_NAMES[tz] || String(tz).split('/').pop().replace(/_/g, ' ')} time`;
 
 export function fmtTime(iso, tz) {
   if (!iso) return '';
@@ -99,6 +107,16 @@ export function StatusPill({ status }) {
   return <span className={`cf-pill is-${m.tone}`}>{m.label}</span>;
 }
 
+export function PinnedPill({ post }) {
+  if (!post?.schedule_locked || !['approved', 'scheduled'].includes(post.status)) return null;
+  return <span className="cf-pill is-pin" title="Pinned to this exact time by hand. The regular schedule will not move it."><Icon name="pin" size={11} />Pinned</span>;
+}
+
+export function SourcePill({ post }) {
+  if (post?.status !== 'posted' || !post.post_source || post.post_source === 'schedule') return null;
+  return <span className="cf-pill is-neutral">{post.post_source === 'post_now' ? 'Posted by hand' : 'Pinned time'}</span>;
+}
+
 export function LivePill({ business }) {
   const on = business?.auto_post === true;
   return (
@@ -139,7 +157,7 @@ export function PostThumb({ post, width = 56, onClick }) {
 
 // ── Post viewer (player, captions, metrics, links, actions) ─────
 
-export function PostViewer({ post, business, onClose, onChanged, actions = true }) {
+export function PostViewer({ post, business, onClose, onChanged, onSchedule, actions = true }) {
   const candidates = [post?.media_url, post?.backup_url].filter(Boolean);
   const [srcIdx, setSrcIdx] = useState(0);
   const [state, setState] = useState('loading');
@@ -225,9 +243,19 @@ export function PostViewer({ post, business, onClose, onChanged, actions = true 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             {business && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}><span className="cf-biz-dot" style={{ background: business.primary_color || 'var(--cyan)' }} />{business.name}</span>}
             <StatusPill status={post.status} />
+            <PinnedPill post={post} />
+            <SourcePill post={post} />
             <PostTags post={post} />
           </div>
           {when && <div style={{ fontSize: 12.5, color: 'var(--tx-muted)' }}>{post.status === 'posted' ? 'Posted' : 'Scheduled for'} {fmtDateTime(when, tz)}</div>}
+
+          {onSchedule && SCHEDULABLE.includes(post.status) && post.instagram_caption && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Btn size="sm" variant="success" onClick={() => onSchedule(post, 'now')}><Icon name="share" size={13} />Post Now</Btn>
+              <Btn size="sm" onClick={() => onSchedule(post, 'pick')}><Icon name="calendar" size={13} />{post.schedule_locked ? 'Change Date' : 'Pick a Date'}</Btn>
+              {post.schedule_locked && <Btn size="sm" variant="ghost" onClick={() => onSchedule(post, 'queue')}><Icon name="list" size={13} />Back on Regular Schedule</Btn>}
+            </div>
+          )}
 
           {(links.instagram || links.facebook || post.fb_error || post.error_log) && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

@@ -48,31 +48,46 @@ function noStore(body, init = {}) {
 async function statsFor(business) {
   const tz = isValidTimezone(business.timezone) ? business.timezone : 'America/New_York';
   const startOfToday = localToUTC(todayLocal(tz), '00:00', tz).toISOString();
+  const since30 = new Date(Date.now() - 30 * 86400000).toISOString();
+  const live = business.auto_post === true;
+  const base = () => supabase.from('cf_content_uploads').select('id', { count: 'exact', head: true }).eq('business_id', business.id);
 
-  const [queuedQ, reviewQ, nextQ, lastQ, todayQ, failedQ] = await Promise.all([
-    supabase.from('cf_content_uploads').select('id', { count: 'exact', head: true })
-      .eq('business_id', business.id).eq('status', 'approved'),
-    supabase.from('cf_content_uploads').select('id', { count: 'exact', head: true })
-      .eq('business_id', business.id).eq('status', 'scheduled'),
-    supabase.from('cf_content_uploads').select('scheduled_for')
-      .eq('business_id', business.id).in('status', ['approved', 'scheduled'])
-      .order('scheduled_for', { ascending: true }).limit(1).maybeSingle(),
+  // The next post that will REALLY go out: pinned posts always, regular
+  // queue only while Publishing is on.
+  let nextQuery = supabase.from('cf_content_uploads').select('scheduled_for, schedule_locked')
+    .eq('business_id', business.id).eq('status', 'approved')
+    .gte('scheduled_for', new Date(Date.now() - 90 * 60000).toISOString());
+  if (!live) nextQuery = nextQuery.eq('schedule_locked', true);
+
+  const [queuedQ, pinnedQ, reviewQ, nextQ, lastQ, todayQ, monthQ, failedQ, inflightQ] = await Promise.all([
+    base().eq('status', 'approved').eq('schedule_locked', false),
+    base().eq('status', 'approved').eq('schedule_locked', true),
+    base().eq('status', 'scheduled'),
+    nextQuery.order('scheduled_for', { ascending: true }).limit(1).maybeSingle(),
     supabase.from('cf_content_uploads').select('posted_at')
       .eq('business_id', business.id).eq('status', 'posted')
       .order('posted_at', { ascending: false }).limit(1).maybeSingle(),
-    supabase.from('cf_content_uploads').select('id', { count: 'exact', head: true })
+    supabase.from('cf_content_uploads').select('post_source')
       .eq('business_id', business.id).eq('status', 'posted').gte('posted_at', startOfToday),
-    supabase.from('cf_content_uploads').select('id', { count: 'exact', head: true })
-      .eq('business_id', business.id).eq('status', 'failed'),
+    base().eq('status', 'posted').gte('posted_at', since30),
+    base().eq('status', 'failed'),
+    base().in('status', ['posting', 'publishing_video']),
   ]);
 
+  const todayRows = todayQ.data || [];
   return {
     approved: queuedQ.count || 0,
+    pinned: pinnedQ.count || 0,
     needs_review: reviewQ.count || 0,
     next_post_at: nextQ.data?.scheduled_for || null,
+    next_is_pinned: !!nextQ.data?.schedule_locked,
     last_post_at: lastQ.data?.posted_at || null,
-    posted_today: todayQ.count || 0,
+    // Only regular-schedule posts use up the daily count.
+    posted_today: todayRows.filter(r => !r.post_source || r.post_source === 'schedule').length,
+    posted_today_all: todayRows.length,
+    posted_30d: monthQ.count || 0,
     failed: failedQ.count || 0,
+    publishing: inflightQ.count || 0,
   };
 }
 

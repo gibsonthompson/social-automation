@@ -13,15 +13,14 @@ import { Btn, Icon, Segmented, confirmDialog, toast } from '@/components/ui';
 import { describeCadence } from '@/lib/content-farm/cadence';
 import {
   uploadsAction, api, fmtTime, relativeDay, localDateKey, tzOf,
-  StatusPill, PostTags, PostThumb, PostViewer, LoadingRows,
+  StatusPill, PinnedPill, PostTags, PostThumb, LoadingRows, SCHEDULABLE,
 } from './shared';
 
 const OPEN_STATUSES = ['uploaded', 'analyzing', 'captioned', 'scheduled', 'approved', 'posting', 'publishing_video', 'failed'];
 
-export default function QueueView({ b, refreshBiz, onNavigate }) {
+export default function QueueView({ b, version, refreshBiz, onNavigate, openPost, schedulePost }) {
   const [rows, setRows] = useState(null);
   const [filter, setFilter] = useState('all');
-  const [view, setView] = useState(null);
   const [busy, setBusy] = useState(false);
   const tz = tzOf(b);
 
@@ -34,6 +33,7 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
   };
 
   useEffect(() => { setRows(null); load(); }, [b?.id]);
+  useEffect(() => { if (version) load(); }, [version]);
 
   const all = rows || [];
   const scheduledRows = all.filter(u => ['scheduled', 'approved', 'posting', 'publishing_video'].includes(u.status) && u.scheduled_for)
@@ -55,7 +55,7 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
     return out;
   }, [visible, tz]);
 
-  const replaceRow = (next) => { setRows(r => (r || []).map(x => (x.id === next.id ? { ...x, ...next } : x))); setView(v => (v && v.id === next.id ? { ...v, ...next } : v)); };
+  const replaceRow = (next) => { setRows(r => (r || []).map(x => (x.id === next.id ? { ...x, ...next } : x))); };
 
   const approve = async (p) => {
     try { await uploadsAction({ action: 'approve', upload_id: p.id }); replaceRow({ ...p, status: 'approved' }); refreshBiz(); }
@@ -65,7 +65,7 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
   const remove = async (p) => {
     const ok = await confirmDialog({ title: 'Delete This Post?', body: 'The file and caption are removed and the rest of the queue keeps its times.', confirmLabel: 'Delete', danger: true });
     if (!ok) return;
-    try { await uploadsAction({ action: 'delete', upload_id: p.id }); setRows(r => r.filter(x => x.id !== p.id)); setView(null); refreshBiz(); toast('Post deleted', 'success'); }
+    try { await uploadsAction({ action: 'delete', upload_id: p.id }); setRows(r => r.filter(x => x.id !== p.id)); refreshBiz(); toast('Post deleted', 'success'); }
     catch (e) { toast(e.message, 'error'); }
   };
 
@@ -126,7 +126,7 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
       {paused && (
         <div className="cf-banner">
           <Icon name="power" size={16} style={{ color: 'var(--orange)' }} />
-          <span className="cf-banner-text"><strong>Publishing is off for {b.name}.</strong> Nothing below will post until you turn it on.</span>
+          <span className="cf-banner-text"><strong>Publishing is off for {b.name}.</strong> The regular schedule below waits until you turn it on. Pinned posts and Post Now still go out.</span>
           <Btn size="sm" onClick={() => onNavigate('settings')}>Open Settings</Btn>
         </div>
       )}
@@ -158,15 +158,17 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
           </div>
           {g.items.map(p => (
             <div key={p.id} className="cf-row">
-              <PostThumb post={p} width={52} onClick={() => setView(p)} />
+              <PostThumb post={p} width={52} onClick={() => openPost(p)} />
               <div className="cf-row-time">{fmtTime(p.scheduled_for, tz)}</div>
-              <div className="cf-row-body" onClick={() => setView(p)} style={{ cursor: 'pointer' }}>
+              <div className="cf-row-body" onClick={() => openPost(p)} style={{ cursor: 'pointer' }}>
                 <div className="cf-row-caption">{p.instagram_caption || p.content_description || p.filename}</div>
-                <div className="cf-row-tags"><StatusPill status={p.status} /><PostTags post={p} /></div>
+                <div className="cf-row-tags"><StatusPill status={p.status} /><PinnedPill post={p} /><PostTags post={p} /></div>
               </div>
               <div className="cf-row-actions">
                 {p.status === 'scheduled' && <Btn size="sm" variant="success" onClick={() => approve(p)}><Icon name="check" size={13} />Approve</Btn>}
-                <Btn size="sm" variant="ghost" icon title="Open" onClick={() => setView(p)}><Icon name="eye" size={15} /></Btn>
+                {SCHEDULABLE.includes(p.status) && p.instagram_caption && <Btn size="sm" variant="ghost" onClick={() => schedulePost(p, 'now')} title="Post this right now"><Icon name="send" size={13} />Post Now</Btn>}
+                {SCHEDULABLE.includes(p.status) && p.instagram_caption && <Btn size="sm" variant="ghost" icon onClick={() => schedulePost(p, 'pick')} title="Pick a date and time"><Icon name="calendar" size={15} /></Btn>}
+                <Btn size="sm" variant="ghost" icon title="Open" onClick={() => openPost(p)}><Icon name="eye" size={15} /></Btn>
                 {!['posting', 'publishing_video'].includes(p.status) && <Btn size="sm" variant="ghost" icon title="Delete" onClick={() => remove(p)}><Icon name="trash" size={15} /></Btn>}
               </div>
             </div>
@@ -184,7 +186,7 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
           </div>
           {unscheduled.map(p => (
             <div key={p.id} className="cf-row">
-              <PostThumb post={p} width={44} onClick={() => setView(p)} />
+              <PostThumb post={p} width={44} onClick={() => openPost(p)} />
               <div className="cf-row-body"><div className="cf-row-caption" style={{ WebkitLineClamp: 1 }}>{p.instagram_caption || p.filename}</div><div className="cf-row-tags"><StatusPill status={p.status} /></div></div>
               <Btn size="sm" variant="ghost" icon title="Delete" onClick={() => remove(p)}><Icon name="trash" size={15} /></Btn>
             </div>
@@ -201,13 +203,14 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
           </div>
           {failed.map(p => (
             <div key={p.id} className="cf-row" style={{ borderColor: 'rgba(248,113,113,.2)' }}>
-              <PostThumb post={p} width={44} onClick={() => setView(p)} />
+              <PostThumb post={p} width={44} onClick={() => openPost(p)} />
               <div className="cf-row-body">
                 <div className="cf-row-caption" style={{ WebkitLineClamp: 1 }}>{p.instagram_caption || p.filename}</div>
                 <div style={{ fontSize: 12, color: 'var(--red)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.error_log || 'Failed'}</div>
               </div>
               <div className="cf-row-actions">
-                {p.instagram_caption && <Btn size="sm" onClick={() => retry(p)}><Icon name="refresh" size={13} />Retry</Btn>}
+                {p.instagram_caption && <Btn size="sm" variant="success" onClick={() => schedulePost(p, 'now')}><Icon name="send" size={13} />Post Now</Btn>}
+                {p.instagram_caption && <Btn size="sm" onClick={() => retry(p)} title="Put it at the end of the regular schedule"><Icon name="refresh" size={13} />Back in Queue</Btn>}
                 <Btn size="sm" variant="ghost" icon title="Delete" onClick={() => remove(p)}><Icon name="trash" size={15} /></Btn>
               </div>
             </div>
@@ -215,7 +218,6 @@ export default function QueueView({ b, refreshBiz, onNavigate }) {
         </>
       )}
 
-      {view && <PostViewer post={view} business={b} onClose={() => setView(null)} onChanged={replaceRow} />}
     </>
   );
 }
