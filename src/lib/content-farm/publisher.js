@@ -81,25 +81,6 @@ async function fetchPermalink(mediaId, accessToken) {
   } catch { return null; }
 }
 
-async function notifyPostPublished(businessName, caption, permalink, fbError) {
-  const apiKey = process.env.TELNYX_API_KEY;
-  const from = process.env.TELNYX_FROM_NUMBER;
-  const to = process.env.NOTIFY_PHONE_NUMBER;
-  if (!apiKey || !from || !to) return;
-
-  const preview = (caption || '').split('\n')[0].slice(0, 60);
-  let body = `${businessName} posted\n"${preview}"${permalink ? `\n${permalink}` : ''}`;
-  if (fbError) body += `\nFACEBOOK FAILED: ${String(fbError).slice(0, 120)}`;
-
-  try {
-    await fetch('https://api.telnyx.com/v2/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ from, to, text: body }),
-    });
-  } catch (e) { console.log('[SMS] Notification failed (non-fatal):', e.message); }
-}
-
 // Make sure the media file is reachable; restore it from the backup if not.
 async function resolveMediaUrl(row) {
   let mediaUrl = row.media_url;
@@ -203,7 +184,6 @@ export async function publishUpload(row, source) {
       updated_at: new Date().toISOString(),
     }).eq('id', row.id);
 
-    await notifyPostPublished(business.name, caption, permalink || (fbId ? `https://www.facebook.com/${fbId}` : null), fbErr);
     return { status: 'posted', id: row.id, platform_post_id: result.platform_post_id, permalink, facebook: fbId || fbErr };
   } catch (err) {
     console.error(`[PUBLISH] Failed: ${err.message}`);
@@ -316,7 +296,6 @@ export async function pollVideo(pending) {
 
     const fbPostId = pending.fb_post_id || state.fb_post_id || null;
     const fbError = pending.fb_error || state.fb_error || null;
-    const bizName = pending.cf_businesses?.name || 'Unknown';
 
     if (!state.ig_container_id) {
       await supabase.from('cf_content_uploads').update({
@@ -330,7 +309,6 @@ export async function pollVideo(pending) {
         updated_at: new Date().toISOString(),
       }).eq('id', pending.id);
 
-      if (fbPostId) await notifyPostPublished(bizName, pending.instagram_caption, `https://www.facebook.com/${fbPostId}`, fbError);
       return { processed: true, id: pending.id, status: fbPostId ? 'posted' : 'failed' };
     }
 
@@ -377,7 +355,6 @@ export async function pollVideo(pending) {
         updated_at: new Date().toISOString(),
       }).eq('id', pending.id);
 
-      await notifyPostPublished(bizName, pending.instagram_caption, permalink, fbError);
       return { processed: true, id: pending.id, status: 'posted', platform_post_id: platformPostId, permalink };
     }
 
