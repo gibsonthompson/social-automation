@@ -20,6 +20,14 @@
  *   A video_id that is already in the Farm returns 409, unless replace is
  *   true and the old one hasn't posted.
  *
+ *   Hand-written captions (no AI call): also send
+ *     captions: { instagram_caption, facebook_caption, hashtags: [...] }
+ *   and the Farm uses them exactly as given, after basic checks. Then the
+ *   studio block only needs video_id (title, format, youtube_title and
+ *   linkedin_text are kept on the post for reference). approve: true skips
+ *   Review and puts the post straight on the schedule as approved, for
+ *   posts Gibson has already checked himself.
+ *
  * GET ?video_id=...&business_slug=...
  *   Where that video is now: status, scheduled time, permalink, captions.
  *
@@ -30,7 +38,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { bearerMatches } from '@/lib/auth';
 import { generateStudioCaption, farmPillarFor, farmTypeFor } from '@/lib/content-farm/studio';
-import { scheduleUploads } from '@/lib/content-farm/scheduler';
+import { scheduleUploads, approvePost } from '@/lib/content-farm/scheduler';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -135,12 +143,19 @@ async function handleIngest(body) {
 
   const video = body.video || {};
   const studio = body.studio || {};
+  const manual = body.captions && typeof body.captions === 'object';
 
-  // 1. The block has everything a caption needs.
-  const missing = REQUIRED_STUDIO.filter(k => !String(studio[k] || '').trim());
-  if (missing.length) return json({ error: `studio block is missing: ${missing.join(', ')}` }, 400);
-  if (!Array.isArray(studio.claims) || studio.claims.some(c => !c?.claim || !c?.proof)) {
-    return json({ error: 'studio.claims must list every claim with its proof.' }, 400);
+  // 1. Either hand-written captions, or a block with everything a caption needs.
+  if (manual) {
+    if (!String(studio.video_id || '').trim()) return json({ error: 'studio.video_id required' }, 400);
+    const problems = checkManualCaptions(body.captions);
+    if (problems.length) return json({ error: `Captions not accepted: ${problems.join(' | ')}` }, 400);
+  } else {
+    const missing = REQUIRED_STUDIO.filter(k => !String(studio[k] || '').trim());
+    if (missing.length) return json({ error: `studio block is missing: ${missing.join(', ')}` }, 400);
+    if (!Array.isArray(studio.claims) || studio.claims.some(c => !c?.claim || !c?.proof)) {
+      return json({ error: 'studio.claims must list every claim with its proof.' }, 400);
+    }
   }
   if (!video.storage_path || !video.storage_path.startsWith('studio/')) {
     return json({ error: 'video.storage_path must be a path returned by upload_urls.' }, 400);
@@ -171,8 +186,10 @@ async function handleIngest(body) {
     if (delErr) return json({ error: `Could not remove the old version: ${delErr.message}` }, 500);
   }
 
-  // 4. Captions from the studio block only.
-  const { caption, issues, attempts } = await generateStudioCaption(studio, business);
+  // 4. Captions: hand-written ones as given (no AI call), otherwise from the studio block.
+  const { caption, issues, attempts } = manual
+    ? { caption: manualCaption(body.captions), issues: [], attempts: 0 }
+    : await generateStudioCaption(studio, business);
 
   // 5. Create the post, then schedule it. Scheduling leaves it in Review.
   const batchId = `studio-${safeId(studio.video_id)}-${Date.now()}`;
@@ -183,6 +200,7 @@ async function handleIngest(body) {
     caption_attempts: attempts,
     caption_issues: issues,
     caption_fallback: Boolean(caption.fallback),
+    caption_source: manual ? 'hand' : 'ai',
     duration_s: video.duration_s ?? null,
   };
 
@@ -197,14 +215,14 @@ async function handleIngest(body) {
     thumbnail_url: video.cover_path ? publicUrl(video.cover_path) : null,
     status: 'captioned',
     ai_analysis: { source: 'studio' },
-    content_description: studio.one_idea,
-    text_in_image: studio.hook,
+    content_description: studio.one_idea || studio.title || caption.instagram_caption.split('\n')[0],
+    text_in_image: studio.hook || studio.title || null,
     content_pillar: farmPillarFor(studio.pillar, studio.format),
     content_type: farmTypeFor(studio.format),
     visual_mode: 'dark',
     mood: 'professional',
     industry_target: 'agency',
-    has_statistic: /\d/.test(`${studio.hook} ${studio.one_idea}`),
+    has_statistic: /\d/.test(`${studio.hook || studio.title || ''} ${studio.one_idea || ''}`),
     instagram_caption: caption.instagram_caption,
     facebook_caption: caption.facebook_caption,
     hashtags: caption.hashtags,
@@ -216,6 +234,7 @@ async function handleIngest(body) {
   if (insErr) return json({ error: `Could not create the post: ${insErr.message}` }, 500);
 
   const schedule = await scheduleUploads(batchId);
+  if (body.approve === true) await approvePost(row.id);
   const { data: saved } = await supabase
     .from('cf_content_uploads')
     .select('id, status, scheduled_for, instagram_caption, facebook_caption, hashtags')
@@ -226,9 +245,42 @@ async function handleIngest(body) {
     upload_id: row.id,
     status: saved?.status,
     scheduled_for: saved?.scheduled_for || null,
-    waiting_for: 'approval in the Farm Review screen',
+    waiting_for: body.approve === true ? 'its time slot (already approved)' : 'approval in the Farm Review screen',
     caption: saved ? { instagram: saved.instagram_caption, facebook: saved.facebook_caption, hashtags: saved.hashtags } : null,
     caption_issues: issues,
     schedule,
   });
+}
+
+// ── Hand-written captions ───────────────────────────────────────
+
+const MAX_IG_CAPTION = 2200;
+
+function cleanHashtags(tags) {
+  return (Array.isArray(tags) ? tags : [])
+    .map(t => String(t).trim().replace(/^#/, '').replace(/[^A-Za-z0-9_]/g, ''))
+    .filter(Boolean);
+}
+
+function checkManualCaptions(c) {
+  const problems = [];
+  const ig = String(c.instagram_caption || '');
+  const fb = String(c.facebook_caption || '');
+  const tags = cleanHashtags(c.hashtags);
+  if (!ig.trim()) problems.push('instagram_caption is empty');
+  if (/[\u2014\u2013]/.test(`${ig}\n${fb}`)) problems.push('contains an em dash or en dash');
+  if (/(^|\s)#[A-Za-z]/.test(`${ig}\n${fb}`)) problems.push('hashtags belong in the hashtags array, not in the caption text');
+  const tagText = tags.length ? `\n\n${tags.map(t => '#' + t).join(' ')}` : '';
+  if ((ig + tagText).length > MAX_IG_CAPTION) problems.push(`Instagram caption plus hashtags is over ${MAX_IG_CAPTION} characters`);
+  if (tags.length > 30) problems.push('more than 30 hashtags');
+  return problems;
+}
+
+function manualCaption(c) {
+  const ig = String(c.instagram_caption).trim();
+  return {
+    instagram_caption: ig,
+    facebook_caption: String(c.facebook_caption || '').trim() || ig,
+    hashtags: cleanHashtags(c.hashtags),
+  };
 }

@@ -236,7 +236,8 @@ async function createVideoContainers(post, business, caption, hashtags, mediaUrl
           video_url: videoUrl,
           caption: fullCaption,
           media_type: 'REELS',
-          thumb_offset: 3000,
+          // Studio videos design frame 0 as the cover; everything else keeps 3s in.
+          thumb_offset: post.studio_context ? 0 : 3000,
           share_to_feed: true,
           access_token: token.access_token,
         }),
